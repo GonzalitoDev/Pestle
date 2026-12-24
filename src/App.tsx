@@ -92,7 +92,7 @@ export default function App() {
   const { resolved } = useTheme();
 
   useEffect(() => {
-    resolveBackend().then((b) => setIsMock(b.isMock));
+    resolveBackend().then((b) => setIsMock(b.pastesMock));
     initNative();
   }, []);
 

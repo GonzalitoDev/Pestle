@@ -52,6 +52,11 @@ export const redisEnvNames = Object.keys(process.env).filter((k) => /REDIS|(^|_)
 
 export const redis = url && token ? new Redis({ url, token }) : null;
 
+// Client with no retries, for checks that must answer fast (rate limiter, /api/health). If the limiter's
+// Redis fails, rate limiting is skipped for a while instead of slowing every request down.
+export const quickRedis = url && token ? new Redis({ url, token, retry: false }) : null;
+let limiterOffUntil = 0;
+
 export const pasteKey = (id: string) => `paste:${id}`;
 export const ownerKey = (ownerHash: string) => `owner:${ownerHash}`;
 export const progressKey = (ownerHash: string) => `progress:${ownerHash}`;
@@ -119,11 +124,19 @@ function clientIp(request: Request) {
  * IPs are stored only as a keyed hash, and each counter expires with its window.
  */
 export async function rateLimit(request: Request, bucket: string, limit: number, windowSeconds: number) {
-  if (!redis) return null;
+  if (!quickRedis || Date.now() < limiterOffUntil) return null;
   const window = Math.floor(Date.now() / 1000 / windowSeconds);
   const key = `rl:${bucket}:${(await hmac(`ip:${clientIp(request)}`)).slice(0, 32)}:${window}`;
-  const count = await redis.incr(key);
-  if (count === 1) await redis.expire(key, windowSeconds);
+  let count: number;
+  try {
+    count = await quickRedis.incr(key);
+    if (count === 1) await quickRedis.expire(key, windowSeconds);
+  } catch (err) {
+    // Redis down (e.g. the Upstash database was removed): don't block the request because of the limiter.
+    console.error('rate limit skipped', err instanceof Error ? err.message : err);
+    limiterOffUntil = Date.now() + 5 * 60 * 1000;
+    return null;
+  }
   if (count <= limit) return null;
   const retryAfter = (window + 1) * windowSeconds - Math.floor(Date.now() / 1000);
   return json({ error: 'Demasiados pedidos. Probá de nuevo más tarde.' }, 429, { 'retry-after': String(retryAfter) });
