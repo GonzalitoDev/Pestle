@@ -2,22 +2,17 @@ import {
   EXPIRY_OPTIONS,
   MAX_CONTENT_BYTES,
   MAX_TITLE_LENGTH,
-  PUBLIC_FEED_KEY,
-  PUBLIC_FEED_SIZE,
   StoredPaste,
   generateId,
   json,
   ownerHashFrom,
-  ownerKey,
-  pasteKey,
   preflight,
   rateLimit,
-  redis,
   safe,
   storageUnavailable,
   toPublic,
 } from '../_lib/store.js';
-import { db } from '../_lib/db.js';
+import { createPaste, listPastes, pasteBackend } from '../_lib/pastes.js';
 
 const PREVIEW_CHARS = 600;
 
@@ -27,24 +22,18 @@ const PREVIEW_CHARS = 600;
  * - default: the caller's own pastes (identified by the x-owner-id header).
  */
 export const GET = safe(async (request) => {
-  if (!redis) return storageUnavailable();
+  if (!pasteBackend) return storageUnavailable();
   const limited = await rateLimit(request, 'read', 300, 60);
   if (limited) return limited;
   const ownerHash = await ownerHashFrom(request);
   const isPublicFeed = new URL(request.url).searchParams.get('scope') === 'public';
   if (!isPublicFeed && !ownerHash) return json({ error: 'Falta el encabezado x-owner-id' }, 400);
 
-  const listKey = isPublicFeed ? PUBLIC_FEED_KEY : ownerKey(ownerHash!);
-  const ids = await redis.zrange<string[]>(listKey, 0, 49, { rev: true });
-  if (ids.length === 0) return json({ pastes: [] });
-
-  const pastes = await redis.mget<(StoredPaste | null)[]>(...ids.map(pasteKey));
-  const expired = ids.filter((_, i) => !pastes[i]);
-  if (expired.length) await redis.zrem(listKey, ...expired);
+  const pastes = await listPastes(isPublicFeed ? null : ownerHash);
+  if (pastes.length === 0) return json({ pastes: [] });
 
   return json({
     pastes: pastes
-      .filter((p): p is StoredPaste => Boolean(p))
       .map((p) => toPublic(p, ownerHash))
       .map((p) =>
         isPublicFeed && p.content.length > PREVIEW_CHARS
@@ -59,7 +48,7 @@ const MAX_BODY_BYTES = MAX_CONTENT_BYTES * 6 + 4096;
 
 /** Create a paste. */
 export const POST = safe(async (request) => {
-  if (!redis) return storageUnavailable();
+  if (!pasteBackend) return storageUnavailable();
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) {
     return json({ error: 'El content-type tiene que ser application/json' }, 415);
   }
@@ -106,15 +95,7 @@ export const POST = safe(async (request) => {
     isPublic: isPublic !== false,
   };
 
-  const tx = redis.multi();
-  tx.set(pasteKey(paste.id), paste, ttl ? { ex: ttl } : undefined);
-  if (ownerHash) tx.zadd(ownerKey(ownerHash), { score: now, member: paste.id });
-  if (paste.isPublic) {
-    tx.zadd(PUBLIC_FEED_KEY, { score: now, member: paste.id });
-    tx.zremrangebyrank(PUBLIC_FEED_KEY, 0, -(PUBLIC_FEED_SIZE + 1));
-  }
-  await tx.exec();
-  await db.paste(paste);
+  if (!(await createPaste(paste, ttl))) return json({ error: 'No se pudo guardar el código en la base de datos. Probá de nuevo en un rato.' }, 503);
 
   return json(toPublic(paste, ownerHash), 201);
 });

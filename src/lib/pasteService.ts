@@ -55,7 +55,7 @@ interface PasteBackend {
 
 /**
  * Fallback implementation using LocalStorage, used when the /api functions are
- * unavailable (plain `vite` dev server) or no Redis database is connected.
+ * unavailable (plain `vite` dev server) or no database is connected.
  */
 const localDb: PasteBackend = {
   async addPaste({ expiresIn, ...paste }) {
@@ -97,7 +97,7 @@ function readLocal(): Paste[] {
   }
 }
 
-/** Vercel Functions backed by Upstash Redis (see /api). */
+/** Vercel Functions backed by Supabase or Upstash Redis (see /api). */
 async function api(path: string, init: RequestInit = {}) {
   const res = await fetch(`${API_BASE}/api${path}`, {
     ...init,
@@ -132,15 +132,23 @@ const remoteDb: PasteBackend = {
   },
 };
 
-let backendPromise: Promise<{ backend: PasteBackend; isMock: boolean }> | null = null;
+let backendPromise: Promise<{ backend: PasteBackend; isMock: boolean; pastesMock: boolean }> | null = null;
 
-/** Probe /api/health once to decide between the real backend and the LocalStorage fallback. */
+/**
+ * Probe /api/health once to decide between the real backend and the LocalStorage fallback.
+ * - pastesMock: shared codes are kept only in this browser (no server store for them).
+ * - isMock: the rest of the server features (progress, ranking, certificates) are unavailable.
+ * Codes can be on the server (Supabase) even when the rest is not, so the two are separate.
+ */
 export function resolveBackend() {
   // Short timeout so the app starts in offline mode quickly when there is no connection.
   backendPromise ??= fetch(`${API_BASE}/api/health`, { signal: AbortSignal.timeout(6000) })
     .then((res) => res.json())
-    .then((health) => (health.storage ? { backend: remoteDb, isMock: false } : { backend: localDb, isMock: true }))
-    .catch(() => ({ backend: localDb, isMock: true }));
+    .then((health) => {
+      const pastesOnServer = Boolean(health.pastes ?? health.storage);
+      return { backend: pastesOnServer ? remoteDb : localDb, isMock: !health.storage, pastesMock: !pastesOnServer };
+    })
+    .catch(() => ({ backend: localDb, isMock: true, pastesMock: true }));
   return backendPromise;
 }
 

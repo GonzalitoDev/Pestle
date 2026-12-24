@@ -42,7 +42,7 @@ export default function PasteView() {
   const toast = useToast();
 
   useEffect(() => {
-    resolveBackend().then((b) => setIsMock(b.isMock));
+    resolveBackend().then((b) => setIsMock(b.pastesMock));
     if (id) {
       setLoading(true);
       pasteService

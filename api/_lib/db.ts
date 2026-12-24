@@ -47,6 +47,22 @@ async function rest(path: string, init: RequestInit & { prefer?: string; timeout
   }
 }
 
+/** Reads rows from a table or view. Returns null when Supabase is off or the request fails. */
+export async function select<T>(path: string): Promise<T[] | null> {
+  if (!dbEnabled) return null;
+  try {
+    const res = await fetch(`${URL_BASE}/rest/v1/${path}`, { headers: authHeaders(), signal: AbortSignal.timeout(4000) });
+    if (!res.ok) {
+      console.error('supabase', path, res.status, (await res.text()).slice(0, 300));
+      return null;
+    }
+    return (await res.json()) as T[];
+  } catch (err) {
+    console.error('supabase', path, err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+
 // Big batches (the backup copy) get more time than a single row.
 const timeoutFor = (rows: object | object[]) => (Array.isArray(rows) && rows.length > 20 ? 25000 : 4000);
 
